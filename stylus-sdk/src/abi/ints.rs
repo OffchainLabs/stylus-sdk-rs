@@ -151,7 +151,7 @@ where
 
     #[inline]
     fn valid_token(token: &Self::Token<'_>) -> bool {
-        <sol_data::Int<BITS> as SolType>::valid_token(token)
+        <sol_data::Uint<BITS> as SolType>::valid_token(token)
     }
 
     #[inline]
@@ -262,9 +262,68 @@ impl ConvertInt for OverloadInt<128, 2> {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{hex, Uint};
+    use alloy_primitives::{hex, Signed, Uint, U256};
+    use alloy_sol_types::{abi::TokenSeq, private::SolTypeValue, SolType};
 
-    use crate::abi::test_encode_decode_params;
+    use crate::abi::{decode_params, test_encode_decode_params, AbiType};
+
+    /// Decodes a single 32-byte word as a `T` parameter, with validation.
+    fn decode_word<T>(word: U256) -> Option<T>
+    where
+        (T,): AbiType + SolTypeValue<<(T,) as AbiType>::SolType>,
+        for<'a> <<(T,) as AbiType>::SolType as SolType>::Token<'a>: TokenSeq<'a>,
+    {
+        decode_params::<(T,)>(&word.to_be_bytes::<32>())
+            .ok()
+            .map(|(v,)| v)
+    }
+
+    macro_rules! test_overload_uint {
+        ($name:ident, $BITS:literal, $LIMBS:literal) => {
+            #[test]
+            fn $name() {
+                type T = Uint<$BITS, $LIMBS>;
+                assert_eq!(decode_word::<T>(U256::ZERO), Some(T::ZERO));
+                assert_eq!(decode_word::<T>(U256::from(T::MAX)), Some(T::MAX));
+                assert_eq!(decode_word::<T>(U256::from(T::MAX) + U256::from(1)), None);
+                assert_eq!(decode_word::<T>(U256::MAX), None);
+            }
+        };
+    }
+
+    test_overload_uint!(decode_validate_u8, 8, 1);
+    test_overload_uint!(decode_validate_u16, 16, 1);
+    test_overload_uint!(decode_validate_u32, 32, 1);
+    test_overload_uint!(decode_validate_u64, 64, 1);
+    test_overload_uint!(decode_validate_u128, 128, 2);
+
+    macro_rules! test_overload_int {
+        ($name:ident, $BITS:literal, $LIMBS:literal) => {
+            #[test]
+            fn $name() {
+                type T = Signed<$BITS, $LIMBS>;
+                let sign_extend = |v: T| {
+                    let raw = U256::from(v.into_raw());
+                    if v.is_negative() {
+                        raw | (U256::MAX << $BITS)
+                    } else {
+                        raw
+                    }
+                };
+                assert_eq!(decode_word::<T>(sign_extend(T::MAX)), Some(T::MAX));
+                assert_eq!(decode_word::<T>(sign_extend(T::MIN)), Some(T::MIN));
+                assert_eq!(decode_word::<T>(U256::MAX), Some(T::MINUS_ONE));
+                // A negative value without sign extension is not canonical.
+                assert_eq!(decode_word::<T>(U256::from(T::MIN.into_raw())), None);
+            }
+        };
+    }
+
+    test_overload_int!(decode_validate_i8, 8, 1);
+    test_overload_int!(decode_validate_i16, 16, 1);
+    test_overload_int!(decode_validate_i32, 32, 1);
+    test_overload_int!(decode_validate_i64, 64, 1);
+    test_overload_int!(decode_validate_i128, 128, 2);
 
     #[test]
     fn encode_decode_u24() {
